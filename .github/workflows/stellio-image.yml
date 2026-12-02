@@ -1,0 +1,71 @@
+# [stellio] Builds the patched WAHA image (see STELLIO_PATCHES.md) as ghcr.io/<owner>/waha:<STELLIO_VERSION>.
+# Same build as upstream's "latest" (chromium, WEBJS default engine, amd64). A version already pushed is
+# never overwritten: bump STELLIO_VERSION for a new build.
+name: Stellio image
+
+on:
+  push:
+    branches: ['stellio/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        run: |
+          version="$(tr -d ' \n' < STELLIO_VERSION)"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/waha"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "ref=$image:$version" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Already built?
+        id: exists
+        run: |
+          if docker manifest inspect "${{ steps.v.outputs.ref }}" >/dev/null 2>&1; then
+            echo "::notice::${{ steps.v.outputs.ref }} exists already; bump STELLIO_VERSION to build again"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.skip != 'true'
+
+      - uses: docker/build-push-action@v6
+        if: steps.exists.outputs.skip != 'true'
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          build-args: |
+            USE_BROWSER=chromium
+            WHATSAPP_DEFAULT_ENGINE=WEBJS
+          push: true
+          tags: ${{ steps.v.outputs.ref }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.v.outputs.version }}
+            org.opencontainers.image.description=WAHA 2026.10.1 + Stellio NOWEB freeze patches
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Image
+        if: steps.exists.outputs.skip != 'true'
+        run: |
+          echo "### ${{ steps.v.outputs.ref }}" >> "$GITHUB_STEP_SUMMARY"
+          docker buildx imagetools inspect "${{ steps.v.outputs.ref }}" | tee -a "$GITHUB_STEP_SUMMARY"
